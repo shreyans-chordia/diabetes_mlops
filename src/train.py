@@ -351,6 +351,22 @@ def main():
         json.dump(summary, f, indent=2, default=str)
     print("Wrote metrics.json")
 
+def register_winner(client, name, alias, model, run_id, input_example, tags):
+    """Log the winning model into the registry as a new version and point `alias` at it."""
+    with mlflow.start_run(run_id=run_id):
+        mlflow.sklearn.log_model(
+            model,
+            name="registered_model",
+            registered_model_name=name,
+            input_example=input_example,
+        )
+    versions = client.search_model_versions(f"name = '{name}'")
+    from_this_run = [v for v in versions if v.run_id == run_id]
+    version = max(from_this_run or versions, key=lambda v: int(v.version)).version
+    for key, value in tags.items():
+        client.set_model_version_tag(name, version, key, str(value))
+    client.set_registered_model_alias(name, alias, version)
+    return version
 
 if __name__ == "__main__":
     main()

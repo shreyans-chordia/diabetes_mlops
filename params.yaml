@@ -60,3 +60,7 @@ tuning:
 
 threshold:
   target_recall: 0.80   # the threshold search aims for at least this recall
+
+registry:
+  model_name: diabetes-classifier
+  alias: champion
