@@ -20,7 +20,7 @@ An end-to-end MLOps pipeline that trains and compares diabetes prediction models
 ```
 diabetes-mlops/
 ├── src/
-│   ├── app.py              # FastAPI app (/predict, /health)
+│   ├── app.py              # FastAPI app (/predict, /model-info, /health)
 │   ├── train.py            # Cross-validation, tuning, comparison, registry, export
 │   ├── show_registry.py    # Prints registered model versions and the champion alias
 │   └── download_data.py    # Downloads the dataset and adds column headers
@@ -36,7 +36,7 @@ diabetes-mlops/
 ├── requirements-dev.txt    # Runtime + test dependencies
 ├── pytest.ini
 ├── Dockerfile
-├── model/                  # Exported champion model, managed by DVC, served by the API
+├── model/                  # Exported champion model + serving_config.json, managed by DVC
 └── mlflow.db, mlruns/      # Local MLflow tracking data and model registry, git-ignored
 ```
 
@@ -107,7 +107,7 @@ For every candidate the pipeline:
 4. **Picks the winner** on the cross-validated score of `selection.metric`, never on the test split.
 5. **Analyzes the decision threshold** for the winner using out-of-fold probabilities, and reports the result on the test split.
 6. **Registers** the winner in the MLflow Model Registry and points the `champion` alias at it.
-7. **Exports** the winner to `model/` for the API and writes `metrics.json`.
+7. **Exports** the winner to `model/`, together with `serving_config.json` (decision threshold, registered version, CV score), and writes `metrics.json`.
 
 Imputation is off by default. When it is on, medians come from the training split only.
 
@@ -123,7 +123,7 @@ Imputation is off by default. When it is on, medians come from the training spli
 - The three models have very similar ROC-AUC (0.81 to 0.84), so most of the F1 difference comes from where each model draws its decision line, not from how well it ranks patients.
 - The test split has only about 154 rows, so test scores are noisy; differences of a few points between models should not be over-read.
 - **Threshold analysis:** to reach the 0.80 target recall on out-of-fold predictions, the analysis picks a threshold of **0.40** (out-of-fold recall 0.82, precision 0.57). On the test split that threshold gives recall 0.76 and precision 0.53.
-- The chosen threshold is **reported but not yet applied by the API**, which still predicts at 0.5.
+- The API **applies this threshold**: it predicts "diabetic" when the probability is at or above 0.40, not the default 0.5.
 - Per-model confusion matrices and the full threshold table are in `metrics.json` and in each MLflow run.
 
 ### Explore runs and the registry
@@ -166,7 +166,7 @@ The remote is currently a local folder (`D:\dvc-remote`, set in `.dvc/config`), 
 tasks test
 ```
 
-The suite covers the API endpoints (including rejection of bad input), the `params.yaml` configuration, the dataset shape, and the training functions (imputation, winner selection, tuning setup, threshold selection, confusion counts, model registration). A test is skipped, not failed, when `model/` or `data/diabetes.csv` is missing.
+The suite covers the API endpoints (including rejection of missing, non-numeric, out-of-range and unknown fields, the serving threshold and `/model-info`), the `params.yaml` configuration, the dataset shape, and the training functions (imputation, winner selection, tuning setup, threshold selection, confusion counts, model registration). A test is skipped, not failed, when `model/` or `data/diabetes.csv` is missing.
 
 ## Run the API locally
 
@@ -174,7 +174,14 @@ The suite covers the API endpoints (including rejection of bad input), the `para
 tasks serve
 ```
 
-The API loads the champion model from `model/`, so run the pipeline (or `dvc pull`) first.
+The API loads the champion model and `model/serving_config.json` once at startup, so run the pipeline (or `dvc pull`) first. It logs one line at startup describing the loaded model, and one line per prediction with the outcome, probability, threshold and latency. Patient measurements are never logged.
+
+The examples below use `curl.exe` in **Command Prompt**. Windows PowerShell strips the inner quotes from the JSON, so in PowerShell use `Invoke-RestMethod` instead:
+
+```
+$p = @{Pregnancies=6; Glucose=148; BloodPressure=72; SkinThickness=35; Insulin=0; BMI=33.6; DiabetesPedigreeFunction=0.627; Age=50}
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict -ContentType "application/json" -Body ($p | ConvertTo-Json)
+```
 
 ### Endpoints
 
@@ -188,7 +195,28 @@ Returns `{"status":"healthy","model_source":"model"}`.
 ```
 curl.exe -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -d "{\"Pregnancies\": 6, \"Glucose\": 148, \"BloodPressure\": 72, \"SkinThickness\": 35, \"Insulin\": 0, \"BMI\": 33.6, \"DiabetesPedigreeFunction\": 0.627, \"Age\": 50}"
 ```
-Returns `prediction` (0 or 1), `probability`, and `status` (`diabetic` or `healthy`). The exact probability depends on the current champion model; because the tuned model uses `class_weight: balanced`, treat it as a score rather than a calibrated risk.
+Returns `prediction` (0 or 1), `probability`, the `threshold` applied, and `status` (`diabetic` or `healthy`). `prediction` is 1 when `probability` is at or above `threshold`. Because the tuned model uses `class_weight: balanced`, treat the probability as a score rather than a calibrated risk.
+
+Inputs are validated. Each field must be a number within a plausible range; anything else returns **422** with a message naming the field:
+
+| Field | Allowed range |
+|---|---|
+| Pregnancies | 0 to 20 |
+| Glucose | 0 to 300 |
+| BloodPressure | 0 to 200 |
+| SkinThickness | 0 to 100 |
+| Insulin | 0 to 1000 |
+| BMI | 0 to 80 |
+| DiabetesPedigreeFunction | 0 to 3 |
+| Age | 1 to 120 |
+
+Zero is allowed where the dataset uses it to mean "not measured". Unknown fields are rejected.
+
+**`GET /model-info`**
+```
+curl.exe http://127.0.0.1:8000/model-info
+```
+Describes the model being served: the estimator, decision threshold, registered model name and version, selection metric and cross-validated score.
 
 Interactive docs are available at http://127.0.0.1:8000/docs.
 
@@ -201,7 +229,7 @@ tasks docker-build
 tasks docker-run
 ```
 
-The image is based on `python:3.11-slim` and contains `src/`, the pinned runtime dependencies, and the exported `model/` folder. The same `curl.exe` commands above work against the container. The `pip install` step uses a longer timeout and retries, so builds survive slow or unstable connections.
+The image is based on `python:3.11-slim` and contains `src/`, the pinned runtime dependencies, and the exported `model/` folder. The same `curl.exe` commands above work against the container. `serving_config.json` is copied in with `model/`, so the container applies the same threshold. The `pip install` step uses a longer timeout and retries, so builds survive slow or unstable connections.
 
 ## Design decision: model export instead of artifact lookup
 
@@ -214,7 +242,7 @@ MLflow 3.x resolves relative artifact paths to absolute paths when an experiment
 - [x] **Stage B:** Repo restructure (`src/` layout, `params.yaml`, pytest tests, `tasks.bat`)
 - [x] **Stage C:** DVC pipeline (`dvc.yaml`) with metrics and a local DVC remote (cloud remote planned with CI/CD)
 - [x] **Stage D:** Logistic Regression candidate, nested cross-validation, hyperparameter tuning, ROC-AUC, confusion matrices, threshold analysis, MLflow Model Registry with a `champion` alias
-- [ ] **Stage E:** API hardening (input range validation, `/model-info`, apply the chosen threshold, logging)
+- [x] **Stage E:** API hardening (input range validation, `/model-info`, the chosen decision threshold applied in serving, startup handler and prediction logging)
 - [ ] **Stage F:** CI/CD with GitHub Actions (lint, tests, Docker build and push) and a cloud DVC remote
 - [ ] **Stage G:** Docker Compose and monitoring (drift reports)
 - [ ] **Stage H:** Cloud deployment and final polish
