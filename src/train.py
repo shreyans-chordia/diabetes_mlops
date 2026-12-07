@@ -187,6 +187,24 @@ def pick_winner(results, metric):
     return max(results, key=lambda name: results[name]["cv"][metric]["mean"])
 
 
+def register_winner(client, name, alias, model, run_id, input_example, tags):
+    """Log the winning model into the registry as a new version and point `alias` at it."""
+    with mlflow.start_run(run_id=run_id):
+        mlflow.sklearn.log_model(
+            model,
+            name="registered_model",
+            registered_model_name=name,
+            input_example=input_example,
+        )
+    versions = client.search_model_versions(f"name = '{name}'")
+    from_this_run = [v for v in versions if v.run_id == run_id]
+    version = max(from_this_run or versions, key=lambda v: int(v.version)).version
+    for key, value in tags.items():
+        client.set_model_version_tag(name, version, key, str(value))
+    client.set_registered_model_alias(name, alias, version)
+    return version
+
+
 def main():
     cfg = load_config()
     validate_config(cfg)
@@ -314,6 +332,27 @@ def main():
         mlflow.log_metric("test_recall_at_threshold", test_at["recall"])
         mlflow.log_metric("test_precision_at_threshold", test_at["precision"])
 
+    # ---------------- Register the winner ----------------
+    registry_cfg = cfg["registry"]
+    version = register_winner(
+        client,
+        registry_cfg["model_name"],
+        registry_cfg["alias"],
+        best["model"],
+        best["run_id"],
+        X_test.iloc[:1],
+        tags={
+            "model": best_name,
+            "selection_metric": metric,
+            f"cv_{metric}_mean": round(best["cv"][metric]["mean"], 4),
+            "chosen_threshold": chosen["threshold"],
+        },
+    )
+    print(
+        f"\nRegistered '{best_name}' as {registry_cfg['model_name']} v{version} "
+        f"(alias '{registry_cfg['alias']}')"
+    )
+
     # ---------------- Export the winner for serving ----------------
     if os.path.exists(model_dir):
         shutil.rmtree(model_dir)
@@ -335,6 +374,7 @@ def main():
         "selection_metric": metric,
         "selection_basis": "nested_cv_mean" if tuning_on else "cv_mean",
         "tuned": tuning_on,
+        "registered_version": int(version),
         "use_imputation": use_imputation,
         "best": summarize(best),
         "models": {name: summarize(res) for name, res in results.items()},
@@ -351,22 +391,6 @@ def main():
         json.dump(summary, f, indent=2, default=str)
     print("Wrote metrics.json")
 
-def register_winner(client, name, alias, model, run_id, input_example, tags):
-    """Log the winning model into the registry as a new version and point `alias` at it."""
-    with mlflow.start_run(run_id=run_id):
-        mlflow.sklearn.log_model(
-            model,
-            name="registered_model",
-            registered_model_name=name,
-            input_example=input_example,
-        )
-    versions = client.search_model_versions(f"name = '{name}'")
-    from_this_run = [v for v in versions if v.run_id == run_id]
-    version = max(from_this_run or versions, key=lambda v: int(v.version)).version
-    for key, value in tags.items():
-        client.set_model_version_tag(name, version, key, str(value))
-    client.set_registered_model_alias(name, alias, version)
-    return version
 
 if __name__ == "__main__":
     main()

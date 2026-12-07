@@ -3,6 +3,7 @@
   "selection_metric": "f1",
   "selection_basis": "nested_cv_mean",
   "tuned": true,
+  "registered_version": 1,
   "use_imputation": false,
   "best": {
     "cv": {

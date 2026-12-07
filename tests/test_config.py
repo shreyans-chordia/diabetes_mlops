@@ -11,7 +11,7 @@ def load_params():
 
 def test_params_has_required_sections():
     cfg = load_params()
-    for section in ["data", "selection", "export", "mlflow", "models", "cv", "tuning", "threshold"]:
+    for section in ["data", "selection", "export", "mlflow", "models", "cv", "tuning", "threshold", "registry"]:
         assert section in cfg, f"missing section: {section}"
 
 

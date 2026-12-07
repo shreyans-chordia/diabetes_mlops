@@ -1,6 +1,8 @@
+import mlflow
 import numpy as np
 import pandas as pd
 import pytest
+from mlflow.tracking import MlflowClient
 from sklearn.linear_model import LogisticRegression
 
 from src.train import (
@@ -10,6 +12,7 @@ from src.train import (
     impute_zeros,
     make_search,
     pick_winner,
+    register_winner,
     search_space_for,
     threshold_table,
     validate_config,
@@ -109,3 +112,25 @@ def test_threshold_table_separates_a_perfect_ranking():
 
 def test_confusion_counts():
     assert confusion_counts([0, 0, 1, 1], [0, 1, 1, 1]) == {"tn": 1, "fp": 1, "fn": 0, "tp": 2}
+
+
+def test_register_winner_creates_version_and_alias(tmp_path, monkeypatch):
+    # Isolated tracking store + artifacts, so the real mlflow.db is untouched
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+    mlflow.set_experiment("registry-test")
+
+    X = pd.DataFrame({"a": [0, 1, 2, 3, 4, 5, 6, 7], "b": [1, 0, 1, 0, 1, 0, 1, 0]})
+    y = [0, 0, 0, 0, 1, 1, 1, 1]
+    model = MODEL_CLASSES["logistic_regression"]().fit(X, y)
+
+    client = MlflowClient()
+    with mlflow.start_run() as run:
+        pass
+
+    version = register_winner(
+        client, "test-model", "champion", model, run.info.run_id, X.iloc[:1],
+        {"model": "logistic_regression"},
+    )
+
+    assert client.get_model_version_by_alias("test-model", "champion").version == version
