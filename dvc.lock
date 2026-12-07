@@ -9,8 +9,8 @@ stages:
       size: 24143
     - path: src/train.py
       hash: md5
-      md5: f4ecb54f88bd9e11bdcfc899d99592e4
-      size: 15524
+      md5: 034309884687da23cf01040cdf1930de
+      size: 16131
     params:
       params.yaml:
         cv:
@@ -109,10 +109,10 @@ stages:
     outs:
     - path: metrics.json
       hash: md5
-      md5: 4ec30ff4da460389b4fb4571b0844b51
+      md5: c455b3cc6d3fca5103eaa250bcebf3af
       size: 3645
     - path: model
       hash: md5
-      md5: 7db73ac52e92f3d903b151dec160e5fc.dir
-      size: 3943
-      nfiles: 7
+      md5: fc1e5743592e7b29fe114a0882dd0463.dir
+      size: 4155
+      nfiles: 8

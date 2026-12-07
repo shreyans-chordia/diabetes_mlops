@@ -22,7 +22,9 @@ LOW_RISK = {
 def client():
     from src.app import app  # imported here so the skip above applies first
 
-    return TestClient(app)
+    # "with" runs the app's startup (lifespan), which loads the model
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 def test_health(client):
@@ -35,7 +37,7 @@ def test_predict_returns_valid_response(client):
     response = client.post("/predict", json=HIGH_RISK)
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"prediction", "probability", "status"}
+    assert set(body) == {"prediction", "probability", "threshold", "status"}
     assert body["prediction"] in (0, 1)
     assert 0.0 <= body["probability"] <= 1.0
     assert body["status"] == ("diabetic" if body["prediction"] == 1 else "healthy")
@@ -57,3 +59,46 @@ def test_predict_rejects_non_numeric_value(client):
     bad = {**HIGH_RISK, "Age": "fifty"}
     response = client.post("/predict", json=bad)
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("field, value", [
+    ("Age", 500), ("Age", 0), ("Glucose", -5), ("BMI", 120), ("BloodPressure", 250),
+])
+def test_predict_rejects_out_of_range_values(client, field, value):
+    response = client.post("/predict", json={**HIGH_RISK, field: value})
+    assert response.status_code == 422
+
+
+def test_predict_rejects_unknown_field(client):
+    response = client.post("/predict", json={**HIGH_RISK, "Weight": 80})
+    assert response.status_code == 422
+
+
+def test_predict_accepts_zero_for_unmeasured_values(client):
+    response = client.post("/predict", json={**HIGH_RISK, "Insulin": 0, "SkinThickness": 0})
+    assert response.status_code == 200
+
+
+def test_prediction_uses_the_serving_threshold(client):
+    from src.app import load_serving_config
+
+    expected = float(load_serving_config().get("threshold", 0.5))
+    assert client.app.state.threshold == expected
+    for patient in (HIGH_RISK, LOW_RISK):
+        body = client.post("/predict", json=patient).json()
+        assert body["threshold"] == expected
+        assert body["prediction"] == int(body["probability"] >= expected)
+
+
+def test_model_info_matches_serving_config(client):
+    from src.app import load_serving_config
+
+    cfg = load_serving_config()
+    response = client.get("/model-info")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["threshold"] == float(cfg.get("threshold", 0.5))
+    assert body["estimator"]
+    for key in ("model", "registered_version"):
+        if key in cfg:
+            assert body[key] == cfg[key]

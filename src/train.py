@@ -357,7 +357,20 @@ def main():
     if os.path.exists(model_dir):
         shutil.rmtree(model_dir)
     mlflow.sklearn.save_model(best["model"], model_dir, input_example=X_test.iloc[:1])
-    print(f"\nSaved '{best_name}' to ./{model_dir}/")
+
+    # Settings the API needs alongside the model, so they always travel together
+    serving_config = {
+        "model": best_name,
+        "threshold": chosen["threshold"],
+        "target_recall": target_recall,
+        "registered_model": cfg["registry"]["model_name"],
+        "registered_version": int(version),
+        "selection_metric": metric,
+        f"cv_{metric}_mean": round(best["cv"][metric]["mean"], 4),
+    }
+    with open(os.path.join(model_dir, "serving_config.json"), "w") as f:
+        json.dump(serving_config, f, indent=2)
+    print(f"\nSaved '{best_name}' to ./{model_dir}/ (decision threshold {chosen['threshold']:.2f})")
 
     # ---------------- Write metrics for DVC ----------------
     def summarize(res):
